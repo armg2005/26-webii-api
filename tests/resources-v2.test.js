@@ -95,13 +95,11 @@ describe("Subject V2 — CRUD e contrato", () => {
   it("cria, lista (ativas e inativas) e busca uma matéria com professor aninhado", async () => {
     const professor = await createUserFixture();
 
-    const created = await request(app)
-      .post("/v2/subjects")
-      .send({
-        nome: "Banco de Dados",
-        professorId: professor.id,
-        ativa: false,
-      });
+    const created = await request(app).post("/v2/subjects").send({
+      nome: "Banco de Dados",
+      professorId: professor.id,
+      ativa: false,
+    });
     expect(created.status).toBe(201);
     expect(created.body.data.ativa).toBe(false);
     subjectIds.push(created.body.data.id);

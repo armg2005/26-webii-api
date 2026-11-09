@@ -11,8 +11,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
-    "test:pratica": "vitest run --exclude tests/upload-v2.test.js && vitest run tests/upload-v2.test.js -t Prática",
-    "test:atividade": "vitest run tests/upload-v2.test.js -t Atividade",
+    "test:pratica": "vitest run --exclude tests/swagger.test.js && vitest run tests/swagger.test.js -t Prática",
+    "test:atividade": "vitest run tests/swagger.test.js -t Atividade",
     "fixtures:upload": "node tests/fixtures/createUploadFixtures.js",
     "serve:avaliacao": "tsx tests/serve-evaluation.js",
     "test:watch": "vitest",
@@ -37,6 +37,8 @@
     "express": "^5.2.1",
     "multer": "^2.5.0",
     "pg": "^8.23.0",
+    "swagger-jsdoc": "^6.3.0",
+    "swagger-ui-express": "^5.0.1",
     "zod": "^4.5.4"
   },
   "devDependencies": {

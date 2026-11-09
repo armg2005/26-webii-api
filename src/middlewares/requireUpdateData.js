@@ -1,4 +1,4 @@
-import { ValidationError } from "../../../errors/AppError.js";
+import { ValidationError } from "../errors/AppError.js";
 
 export default function requireUpdateData(req, _res, next) {
   const hasBodyFields = Object.keys(req.body ?? {}).length > 0;

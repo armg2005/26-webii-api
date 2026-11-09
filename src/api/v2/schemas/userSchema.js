@@ -45,8 +45,6 @@ export const createUserV2Schema = z
   .strict();
 
 /** Schema para PATCH /v2/users/:id. */
-export const updateUserV2Schema = z
-  .object(optionalV2Fields)
-  .strict();
+export const updateUserV2Schema = z.object(optionalV2Fields).strict();
 /** Schema para parâmetros :id positivos. */
 export const idParamSchema = z.object({ id: positiveIdSchema });
