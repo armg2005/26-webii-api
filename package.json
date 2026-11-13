@@ -11,12 +11,12 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
-    "test:pratica": "vitest run --exclude tests/swagger.test.js && vitest run tests/swagger.test.js -t Prática",
-    "test:atividade": "vitest run tests/swagger.test.js -t Atividade",
-    "fixtures:upload": "node tests/fixtures/createUploadFixtures.js",
-    "serve:avaliacao": "tsx tests/serve-evaluation.js",
+    "test:pratica": "vitest run --exclude tests/security.test.js && vitest run tests/security.test.js -t Prática",
+    "test:atividade": "vitest run tests/security.test.js -t Atividade",
     "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "fixtures:upload": "node tests/fixtures/createUploadFixtures.js",
+    "serve:avaliacao": "tsx tests/serve-evaluation.js"
   },
   "repository": {
     "type": "git",
@@ -32,13 +32,17 @@
   "dependencies": {
     "@prisma/adapter-pg": "^7.9.1",
     "@prisma/client": "^7.9.1",
-    "@uploadcare/upload-client": "^6.25.1",
+    "@uploadcare/upload-client": "6.23.0",
+    "bcrypt": "6.0.0",
+    "cors": "2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
-    "multer": "^2.5.0",
+    "helmet": "8.3.0",
+    "jsonwebtoken": "9.0.3",
+    "multer": "2.4.0",
     "pg": "^8.23.0",
-    "swagger-jsdoc": "^6.3.0",
-    "swagger-ui-express": "^5.0.1",
+    "swagger-jsdoc": "6.3.0",
+    "swagger-ui-express": "5.0.1",
     "zod": "^4.5.4"
   },
   "devDependencies": {

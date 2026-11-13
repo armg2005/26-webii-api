@@ -1,13 +1,22 @@
-import { afterEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import app from "../src/app.js";
 import prisma from "../src/config/database.js";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+// ADICIONADO (aula 11): as escritas na V2 passam a exigir token de ADMIN.
+import { createAuthUser, removeAuthUsers } from "./helpers/auth.js";
+
+// ADICIONADO (aula 11): um ADMIN por arquivo, criado direto no banco e removido ao final.
+let adminAuth;
+beforeAll(async () => {
+  ({ auth: adminAuth } = await createAuthUser({ papel: "ADMIN" }));
+});
+afterAll(removeAuthUsers);
 
 const userIds = [];
 
 /**
  * Gera e-mail único para cada fixture.
- * @param {string} label - Identificador do cenário.
+ * @param {string} label Identificador do cenário.
  * @returns {string} E-mail único.
  */
 function email(label) {
@@ -29,6 +38,7 @@ async function createV1(overrides = {}) {
 async function createV2(overrides = {}) {
   const response = await request(app)
     .post("/v2/users")
+    .set(adminAuth)
     .send({
       primeiroNome: "Maria",
       sobrenome: "Souza",
@@ -78,6 +88,7 @@ describe("User V2 — validação", () => {
   ])("rejeita campo isolado em POST: %j", async (invalid) => {
     const response = await request(app)
       .post("/v2/users")
+      .set(adminAuth)
       .send({
         primeiroNome: "Maria",
         sobrenome: "Souza",
@@ -89,7 +100,10 @@ describe("User V2 — validação", () => {
   });
 
   it("rejeita POST sem primeiroNome, sobrenome ou email", async () => {
-    const response = await request(app).post("/v2/users").send({});
+    const response = await request(app)
+      .post("/v2/users")
+      .set(adminAuth)
+      .send({});
     expectApiError(response, 400, "VALIDATION_ERROR");
     expect(response.body.error.details.length).toBeGreaterThanOrEqual(3);
   });
@@ -97,9 +111,14 @@ describe("User V2 — validação", () => {
   it("rejeita PATCH vazio e campos extras", async () => {
     const user = await createV2();
 
-    const empty = await request(app).patch(`/v2/users/${user.id}`).send({});
+    const empty = await request(app)
+      .patch(`/v2/users/${user.id}`)
+      .set(adminAuth)
+      .send({});
+
     const extra = await request(app)
       .patch(`/v2/users/${user.id}`)
+      .set(adminAuth)
       .send({ inesperado: true });
 
     expectApiError(empty, 400, "VALIDATION_ERROR");
@@ -113,13 +132,17 @@ describe("User V2 — validação", () => {
       const missingId = await missingUserId();
 
       for (const id of ["abc", "0", "-1", "1.5", "2147483648"]) {
-        const invalid = await client[method](`/v2/users/${id}`).send(
+        let req = client[method](`/v2/users/${id}`);
+        if (method !== "get") req = req.set(adminAuth);
+        const invalid = await req.send(
           method === "patch" ? { telefone: "11999999999" } : undefined,
         );
         expectApiError(invalid, 400, "VALIDATION_ERROR");
       }
 
-      const missing = await client[method](`/v2/users/${missingId}`).send(
+      let reqMissing = client[method](`/v2/users/${missingId}`);
+      if (method !== "get") reqMissing = reqMissing.set(adminAuth);
+      const missing = await reqMissing.send(
         method === "patch" ? { telefone: "11999999999" } : undefined,
       );
       expectApiError(missing, 404, "NOT_FOUND");
@@ -132,6 +155,7 @@ describe("User V2 — normalização e padrões", () => {
     const userEmail = email("normaliza").toUpperCase();
     const response = await request(app)
       .post("/v2/users")
+      .set(adminAuth)
       .send({
         primeiroNome: "  Maria  ",
         sobrenome: "  Souza  ",
@@ -166,7 +190,7 @@ describe("User V2 — normalização e padrões", () => {
     const userEmail = email("conflito");
     await createV1({ email: userEmail });
 
-    const response = await request(app).post("/v2/users").send({
+    const response = await request(app).post("/v2/users").set(adminAuth).send({
       primeiroNome: "Outro",
       sobrenome: "Usuário",
       email: userEmail.toUpperCase(),
@@ -196,6 +220,7 @@ describe("User V2 — sincronização V2 → V1", () => {
 
     const updated = await request(app)
       .patch(`/v2/users/${user.id}`)
+      .set(adminAuth)
       .send({ email: email("patch-email") });
 
     expect(updated.status).toBe(200);
@@ -210,6 +235,7 @@ describe("User V2 — sincronização V2 → V1", () => {
 
     await request(app)
       .patch(`/v2/users/${user.id}`)
+      .set(adminAuth)
       .send({ sobrenome: "Costa" });
 
     const foundV1 = await request(app).get(`/v1/users/${user.id}`);
@@ -221,6 +247,7 @@ describe("User V2 — sincronização V2 → V1", () => {
 
     await request(app)
       .patch(`/v2/users/${user.id}`)
+      .set(adminAuth)
       .send({ tipoUsuario: "admin" });
 
     const foundV1 = await request(app).get(`/v1/users/${user.id}`);
@@ -232,6 +259,7 @@ describe("User V2 — sincronização V2 → V1", () => {
 
     const updated = await request(app)
       .patch(`/v2/users/${user.id}`)
+      .set(adminAuth)
       .send({ telefone: null });
 
     expect(updated.status).toBe(200);
@@ -242,7 +270,9 @@ describe("User V2 — sincronização V2 → V1", () => {
   it("DELETE devolve a representação V2 adaptada, mesmo de um usuário legado", async () => {
     const user = await createV1({ nome: "Usuário Para Remover" });
 
-    const removed = await request(app).delete(`/v2/users/${user.id}`);
+    const removed = await request(app)
+      .delete(`/v2/users/${user.id}`)
+      .set(adminAuth);
 
     expect(removed.status).toBe(200);
     expect(removed.body.data.primeiroNome).toBe("Usuário");
@@ -259,7 +289,10 @@ describe("User V2 — sincronização V2 → V1", () => {
       data: { nome: "Matéria vinculada", professorId: user.id },
     });
 
-    const response = await request(app).delete(`/v2/users/${user.id}`);
+    const response = await request(app)
+      .delete(`/v2/users/${user.id}`)
+      .set(adminAuth);
+
     expectApiError(response, 409, "CONFLICT");
 
     await prisma.subject.delete({ where: { id: subject.id } });

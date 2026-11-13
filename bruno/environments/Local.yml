@@ -1,8 +1,0 @@
-name: Local
-variables:
-  - name: baseUrl
-    value: http://127.0.0.1:59313
-    description: ""
-  - name: uploadStubUrl
-    value: http://127.0.0.1:59314
-    description: ""

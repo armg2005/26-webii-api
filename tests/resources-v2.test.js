@@ -1,7 +1,16 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import request from "supertest";
 import app from "../src/app.js";
 import prisma from "../src/config/database.js";
+// ADICIONADO (aula 11): as escritas na V2 passam a exigir token de ADMIN.
+import { createAuthUser, removeAuthUsers } from "./helpers/auth.js";
+
+// ADICIONADO (aula 11): um ADMIN por arquivo, criado direto no banco e removido ao final.
+let adminAuth;
+beforeAll(async () => {
+  ({ auth: adminAuth } = await createAuthUser({ papel: "ADMIN" }));
+});
+afterAll(removeAuthUsers);
 
 const userIds = [];
 const subjectIds = [];
@@ -95,11 +104,14 @@ describe("Subject V2 — CRUD e contrato", () => {
   it("cria, lista (ativas e inativas) e busca uma matéria com professor aninhado", async () => {
     const professor = await createUserFixture();
 
-    const created = await request(app).post("/v2/subjects").send({
-      nome: "Banco de Dados",
-      professorId: professor.id,
-      ativa: false,
-    });
+    const created = await request(app)
+      .post("/v2/subjects")
+      .set(adminAuth)
+      .send({
+        nome: "Banco de Dados",
+        professorId: professor.id,
+        ativa: false,
+      });
     expect(created.status).toBe(201);
     expect(created.body.data.ativa).toBe(false);
     subjectIds.push(created.body.data.id);
@@ -123,6 +135,7 @@ describe("Subject V2 — CRUD e contrato", () => {
 
     const response = await request(app)
       .post("/v2/subjects")
+      .set(adminAuth)
       .send({ nome: "Matéria padrão", professorId: professor.id });
 
     expect(response.status).toBe(201);
@@ -143,6 +156,7 @@ describe("Subject V2 — CRUD e contrato", () => {
 
     const response = await request(app)
       .post("/v2/subjects")
+      .set(adminAuth)
       .send({ nome: "Matéria válida", professorId: professor.id, ...invalid });
 
     expectApiError(response, 400, "VALIDATION_ERROR");
@@ -154,9 +168,11 @@ describe("Subject V2 — CRUD e contrato", () => {
 
     const empty = await request(app)
       .patch(`/v2/subjects/${subject.id}`)
+      .set(adminAuth)
       .send({});
     const extra = await request(app)
       .patch(`/v2/subjects/${subject.id}`)
+      .set(adminAuth)
       .send({ inesperado: true });
 
     expectApiError(empty, 400, "VALIDATION_ERROR");
@@ -169,6 +185,7 @@ describe("Subject V2 — CRUD e contrato", () => {
 
     const updated = await request(app)
       .patch(`/v2/subjects/${subject.id}`)
+      .set(adminAuth)
       .send({ nome: "Nome atualizado", ativa: false });
 
     expect(updated.status).toBe(200);
@@ -190,14 +207,26 @@ describe("Subject V2 — CRUD e contrato", () => {
       })();
 
       for (const id of ["abc", "0", "-1", "1.5", "2147483648"]) {
-        const invalid = await client[method](`/v2/subjects/${id}`).send(
+        const invalidRequest = client[method](`/v2/subjects/${id}`);
+
+        if (method !== "get") {
+          invalidRequest.set(adminAuth);
+        }
+
+        const invalid = await invalidRequest.send(
           method === "patch" ? { nome: "Novo nome" } : undefined,
         );
         expectApiError(invalid, 400, "VALIDATION_ERROR");
       }
 
-      const missing = await client[method](`/v2/subjects/${missingId}`).send(
-        method === "patch" ? { nome: "Novo nome" } : undefined,
+      const missingRequest = client[method](`/v2/questions/${missingId}`);
+
+      if (method !== "get") {
+        missingRequest.set(adminAuth);
+      }
+
+      const missing = await missingRequest.send(
+        method === "patch" ? { ativa: false } : undefined,
       );
       expectApiError(missing, 404, "NOT_FOUND");
     },
@@ -206,6 +235,7 @@ describe("Subject V2 — CRUD e contrato", () => {
   it("retorna 404 com mensagem do recurso quando o professor não existe", async () => {
     const response = await request(app)
       .post("/v2/subjects")
+      .set(adminAuth)
       .send({
         nome: "Matéria sem professor",
         professorId: await missingUserId(),
@@ -219,13 +249,15 @@ describe("Subject V2 — CRUD e contrato", () => {
     const withQuestion = await createSubjectFixture(professor.id);
     await createQuestionFixture(withQuestion.id, professor.id);
 
-    const blocked = await request(app).delete(
-      `/v2/subjects/${withQuestion.id}`,
-    );
+    const blocked = await request(app)
+      .delete(`/v2/subjects/${withQuestion.id}`)
+      .set(adminAuth);
     expectApiError(blocked, 409, "CONFLICT");
 
     const empty = await createSubjectFixture(professor.id);
-    const removed = await request(app).delete(`/v2/subjects/${empty.id}`);
+    const removed = await request(app)
+      .delete(`/v2/subjects/${empty.id}`)
+      .set(adminAuth);
     expect(removed.status).toBe(200);
     subjectIds.splice(subjectIds.indexOf(empty.id), 1);
   });
@@ -236,14 +268,17 @@ describe("Question V2 — CRUD e contrato", () => {
     const professor = await createUserFixture();
     const subject = await createSubjectFixture(professor.id);
 
-    const created = await request(app).post("/v2/questions").send({
-      enunciado: "O que é uma API REST?",
-      dificuldade: 2,
-      respostaCorreta: "Uma API baseada nas restrições de REST.",
-      subjectId: subject.id,
-      authorId: professor.id,
-      ativa: false,
-    });
+    const created = await request(app)
+      .post("/v2/questions")
+      .set(adminAuth)
+      .send({
+        enunciado: "O que é uma API REST?",
+        dificuldade: 2,
+        respostaCorreta: "Uma API baseada nas restrições de REST.",
+        subjectId: subject.id,
+        authorId: professor.id,
+        ativa: false,
+      });
 
     expect(created.status).toBe(201);
     expect(created.body.data.ativa).toBe(false);
@@ -280,6 +315,7 @@ describe("Question V2 — CRUD e contrato", () => {
 
     const response = await request(app)
       .post("/v2/questions")
+      .set(adminAuth)
       .send({
         enunciado: "Enunciado válido",
         dificuldade: 2,
@@ -298,9 +334,11 @@ describe("Question V2 — CRUD e contrato", () => {
 
     const empty = await request(app)
       .patch(`/v2/questions/${question.id}`)
+      .set(adminAuth)
       .send({});
     const extra = await request(app)
       .patch(`/v2/questions/${question.id}`)
+      .set(adminAuth)
       .send({ inesperado: true });
 
     expectApiError(empty, 400, "VALIDATION_ERROR");
@@ -316,6 +354,7 @@ describe("Question V2 — CRUD e contrato", () => {
 
     const updated = await request(app)
       .patch(`/v2/questions/${question.id}`)
+      .set(adminAuth)
       .send({ respostaCorreta: null });
 
     expect(updated.status).toBe(200);
@@ -332,6 +371,7 @@ describe("Question V2 — CRUD e contrato", () => {
 
     const updated = await request(app)
       .patch(`/v2/questions/${question.id}`)
+      .set(adminAuth)
       .send({ ativa: false });
 
     expect(updated.status).toBe(200);
@@ -353,14 +393,26 @@ describe("Question V2 — CRUD e contrato", () => {
       })();
 
       for (const id of ["abc", "0", "-1", "1.5", "2147483648"]) {
-        const invalid = await client[method](`/v2/questions/${id}`).send(
+        const invalidRequest = client[method](`/v2/questions/${id}`);
+
+        if (method !== "get") {
+          invalidRequest.set(adminAuth);
+        }
+
+        const invalid = await invalidRequest.send(
           method === "patch" ? { ativa: false } : undefined,
         );
         expectApiError(invalid, 400, "VALIDATION_ERROR");
       }
 
-      const missing = await client[method](`/v2/questions/${missingId}`).send(
-        method === "patch" ? { ativa: false } : undefined,
+      const missingRequest = client[method](`/v2/subjects/${missingId}`);
+
+      if (method !== "get") {
+        missingRequest.set(adminAuth);
+      }
+
+      const missing = await missingRequest.send(
+        method === "patch" ? { nome: "Novo nome" } : undefined,
       );
       expectApiError(missing, 404, "NOT_FOUND");
     },
@@ -372,6 +424,7 @@ describe("Question V2 — CRUD e contrato", () => {
 
     const missingSubject = await request(app)
       .post("/v2/questions")
+      .set(adminAuth)
       .send({
         enunciado: "Enunciado válido",
         dificuldade: 2,
@@ -380,6 +433,7 @@ describe("Question V2 — CRUD e contrato", () => {
       });
     const missingAuthor = await request(app)
       .post("/v2/questions")
+      .set(adminAuth)
       .send({
         enunciado: "Enunciado válido",
         dificuldade: 2,
@@ -396,7 +450,9 @@ describe("Question V2 — CRUD e contrato", () => {
     const subject = await createSubjectFixture(professor.id);
     const question = await createQuestionFixture(subject.id, professor.id);
 
-    const removed = await request(app).delete(`/v2/questions/${question.id}`);
+    const removed = await request(app)
+      .delete(`/v2/questions/${question.id}`)
+      .set(adminAuth);
     expect(removed.status).toBe(200);
     questionIds.splice(questionIds.indexOf(question.id), 1);
   });
@@ -408,6 +464,7 @@ describe("Coexistência entre versões", () => {
 
     const created = await request(app)
       .post("/v2/subjects")
+      .set(adminAuth)
       .send({ nome: "Matéria compartilhada", professorId: professor.id });
     subjectIds.push(created.body.data.id);
 
@@ -422,7 +479,9 @@ describe("Coexistência entre versões", () => {
     const professor = await createUserFixture();
     const subject = await createSubjectFixture(professor.id);
 
-    const removed = await request(app).delete(`/v2/subjects/${subject.id}`);
+    const removed = await request(app)
+      .delete(`/v2/subjects/${subject.id}`)
+      .set(adminAuth);
     expect(removed.status).toBe(200);
     subjectIds.splice(subjectIds.indexOf(subject.id), 1);
 
