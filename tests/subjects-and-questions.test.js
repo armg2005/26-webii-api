@@ -474,6 +474,16 @@ describe("Question API com validação", () => {
 });
 
 describe("Contrato global de erro", () => {
+  it.each(["/subjects", "/questions"])(
+    "não expõe a rota sem versão %s",
+    async (path) => {
+      const response = await request(app).get(path);
+
+      expectApiError(response, 404, "NOT_FOUND");
+      expect(response.body.error.hint).toContain("/v1");
+    },
+  );
+
   it("padroniza a rota inexistente", async () => {
     const response = await request(app).get("/rota-inexistente");
 
