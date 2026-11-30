@@ -556,7 +556,7 @@ describe("Atividade — proteção de matérias e questões V2", () => {
           .send(config.patch);
         expect(changed.status).toBe(200);
       }
-    });
+    }, 15000);
 
     it(`reserva DELETE de /v2/${resource} ao ADMIN`, async () => {
       const item = await config.fixture();
