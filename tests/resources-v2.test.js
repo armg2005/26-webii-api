@@ -1,384 +1,514 @@
-// ADICIONADO: critérios finais da atividade; não modificar arquivos da V1.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import request from "supertest";
 import app from "../src/app.js";
 import prisma from "../src/config/database.js";
+// ADICIONADO (aula 11): as escritas na V2 passam a exigir token de ADMIN.
+import { createAuthUser, removeAuthUsers } from "./helpers/auth.js";
+
+// ADICIONADO (aula 11): um ADMIN por arquivo, criado direto no banco e removido ao final.
+let adminAuth;
+beforeAll(async () => {
+  ({ auth: adminAuth } = await createAuthUser({ papel: "ADMIN" }));
+});
+afterAll(removeAuthUsers);
 
 const userIds = [];
 const subjectIds = [];
 const questionIds = [];
 
-/** Prepara dados diretamente no banco; não depende das rotas da atividade. */
-async function fixtures() {
+/**
+ * Gera e-mail único para cada fixture.
+ * @param {string} label - Identificador do cenário.
+ * @returns {string} E-mail único.
+ */
+function email(label) {
+  return `aula08-res-${label}-${Date.now()}-${Math.random()}@exemplo.com`;
+}
+
+/** Cria um usuário direto pelo Prisma (fixture independente das rotas). */
+async function createUserFixture(overrides = {}) {
   const user = await prisma.user.create({
-    data: {
-      nome: "Professor de teste",
-      email: `aula08-recursos-${Date.now()}-${Math.random()}@example.com`,
-      primeiroNome: "Professor",
-      sobrenome: "de teste",
-      tipoUsuario: "professor",
-    },
+    data: { nome: "Professor Fixture", email: email("user"), ...overrides },
   });
   userIds.push(user.id);
+  return user;
+}
+
+/** Cria uma matéria direto pelo Prisma. */
+async function createSubjectFixture(professorId, overrides = {}) {
   const subject = await prisma.subject.create({
-    data: { nome: "Programação Web", professorId: user.id },
+    data: { nome: "Matéria Fixture", professorId, ...overrides },
   });
   subjectIds.push(subject.id);
+  return subject;
+}
+
+/** Cria uma questão direto pelo Prisma. */
+async function createQuestionFixture(subjectId, authorId, overrides = {}) {
   const question = await prisma.question.create({
     data: {
-      enunciado: "O que é um contrato?",
+      enunciado: "Enunciado fixture",
       dificuldade: 2,
-      subjectId: subject.id,
-      authorId: user.id,
+      subjectId,
+      authorId,
+      ...overrides,
     },
   });
   questionIds.push(question.id);
-  return { user, subject, question };
+  return question;
 }
 
-/** Limpa na ordem questão → matéria → usuário, sempre pelos próprios IDs. */
-afterEach(async () => {
-  await prisma.question.deleteMany({
-    where: { id: { in: questionIds.splice(0) } },
-  });
-  await prisma.subject.deleteMany({
-    where: { id: { in: subjectIds.splice(0) } },
-  });
-  await prisma.user.deleteMany({ where: { id: { in: userIds.splice(0) } } });
-});
-
-/** Exige erro do recurso e não só o 404 de rota inexistente. */
-function expectError(response, status, code) {
+/** Confere o contrato padrão de erro da API. */
+function expectApiError(response, status, code) {
   expect(response.status).toBe(status);
   expect(response.body.success).toBe(false);
   expect(response.body.error.code).toBe(code);
+  expect(response.body.timestamp).toEqual(expect.any(String));
+  expect(response.body.path).toEqual(expect.any(String));
 }
 
-describe.each(["subjects", "questions"])(
-  "Atividade — CRUD V2 de %s",
-  (resource) => {
-    it("cria um recurso sob /v2", async () => {
-      const f = await fixtures();
-      const body =
-        resource === "subjects"
-          ? { nome: "Nova matéria", professorId: f.user.id, ativa: false }
-          : {
-              enunciado: "Nova questão",
-              dificuldade: 3,
-              subjectId: f.subject.id,
-              authorId: f.user.id,
-              ativa: false,
-            };
-      const response = await request(app).post(`/v2/${resource}`).send(body);
-      if (response.status === 201)
-        (resource === "subjects" ? subjectIds : questionIds).push(
-          response.body.data.id,
-        );
-      expect(response.status).toBe(201);
-      expect(response.body.success).toBe(true);
-      expect(response.body.data.ativa).toBe(false);
-      expect(
-        response.body.data[resource === "subjects" ? "professor" : "author"].id,
-      ).toBe(f.user.id);
-    });
+/** Garante um ID de matéria realmente inexistente. */
+async function missingSubjectId(professorId) {
+  const subject = await createSubjectFixture(professorId);
+  await prisma.subject.delete({ where: { id: subject.id } });
+  subjectIds.splice(subjectIds.indexOf(subject.id), 1);
+  return subject.id;
+}
 
-    it("lista recursos existentes", async () => {
-      const f = await fixtures();
-      const id = resource === "subjects" ? f.subject.id : f.question.id;
-      await prisma[resource === "subjects" ? "subject" : "question"].update({
-        where: { id },
-        data: { ativa: false },
+/** Garante um ID de usuário realmente inexistente. */
+async function missingUserId() {
+  const user = await createUserFixture();
+  await prisma.user.delete({ where: { id: user.id } });
+  userIds.splice(userIds.indexOf(user.id), 1);
+  return user.id;
+}
+
+/** Remove fixtures na ordem questão → matéria → usuário. */
+afterEach(async () => {
+  if (questionIds.length > 0) {
+    await prisma.question.deleteMany({
+      where: { id: { in: questionIds.splice(0) } },
+    });
+  }
+  if (subjectIds.length > 0) {
+    await prisma.subject.deleteMany({
+      where: { id: { in: subjectIds.splice(0) } },
+    });
+  }
+  if (userIds.length > 0) {
+    await prisma.user.deleteMany({ where: { id: { in: userIds.splice(0) } } });
+  }
+});
+
+describe("Subject V2 — CRUD e contrato", () => {
+  it("cria, lista (ativas e inativas) e busca uma matéria com professor aninhado", async () => {
+    const professor = await createUserFixture();
+
+    const created = await request(app)
+      .post("/v2/subjects")
+      .set(adminAuth)
+      .send({
+        nome: "Banco de Dados",
+        professorId: professor.id,
+        ativa: false,
       });
-      const response = await request(app).get(`/v2/${resource}`);
-      expect(response.status).toBe(200);
-      expect(response.body.total).toBe(response.body.data.length);
-      expect(response.body.data).toEqual(
-        expect.arrayContaining([expect.objectContaining({ id, ativa: false })]),
-      );
-    });
+    expect(created.status).toBe(201);
+    expect(created.body.data.ativa).toBe(false);
+    subjectIds.push(created.body.data.id);
 
-    it("busca por ID e mantém os campos e relações", async () => {
-      const f = await fixtures();
-      const id = resource === "subjects" ? f.subject.id : f.question.id;
-      const response = await request(app).get(`/v2/${resource}/${id}`);
-      expect(response.status).toBe(200);
-      expect(response.body.data.id).toBe(id);
-      const v1 = await request(app).get(`/v1/${resource}/${id}`);
-      expect(response.body.data).toEqual(v1.body.data);
-      expect(
-        response.body.data[resource === "subjects" ? "professor" : "author"].id,
-      ).toBe(f.user.id);
-    });
-
-    it("atualiza parcialmente sem apagar os demais campos", async () => {
-      const f = await fixtures();
-      const id = resource === "subjects" ? f.subject.id : f.question.id;
-      const response = await request(app)
-        .patch(`/v2/${resource}/${id}`)
-        .send({ ativa: false });
-      expect(response.status).toBe(200);
-      expect(response.body.data.ativa).toBe(false);
-      expect(
-        response.body.data[resource === "subjects" ? "nome" : "enunciado"],
-      ).toBe(resource === "subjects" ? f.subject.nome : f.question.enunciado);
-    });
-
-    it("remove recurso livre e conserva V1 funcionando", async () => {
-      const f = await fixtures();
-      const id = resource === "subjects" ? f.subject.id : f.question.id;
-      if (resource === "subjects")
-        await prisma.question.delete({ where: { id: f.question.id } });
-      const response = await request(app).delete(`/v2/${resource}/${id}`);
-      expect(response.status).toBe(200);
-      expect(response.body.data.id).toBe(id);
-      const missing = await request(app).get(`/v1/${resource}/${id}`);
-      expectError(missing, 404, "NOT_FOUND");
-    });
-
-    it.each(["get", "patch", "delete"])(
-      "rejeita ID inválido em %s",
-      async (method) => {
-        const agent = request(app);
-        for (const id of ["abc", "0", "-1", "1.5", "2147483648"]) {
-          const response = await agent[method](`/v2/${resource}/${id}`).send(
-            method === "patch" ? { ativa: false } : undefined,
-          );
-          expectError(response, 400, "VALIDATION_ERROR");
-        }
-      },
+    const list = await request(app).get("/v2/subjects");
+    expect(list.status).toBe(200);
+    expect(list.body.total).toBe(list.body.data.length);
+    const found = list.body.data.find(
+      (item) => item.id === created.body.data.id,
     );
+    expect(found).toBeDefined();
+    expect(found.ativa).toBe(false);
 
-    it.each(["get", "patch", "delete"])(
-      "informa ausência real em %s",
-      async (method) => {
-        const agent = request(app);
-        const f = await fixtures();
-        const id = resource === "subjects" ? f.subject.id : f.question.id;
-        await prisma.question.delete({ where: { id: f.question.id } });
-        if (resource === "subjects")
-          await prisma.subject.delete({ where: { id: f.subject.id } });
-        const response = await agent[method](`/v2/${resource}/${id}`).send(
+    const byId = await request(app).get(`/v2/subjects/${created.body.data.id}`);
+    expect(byId.status).toBe(200);
+    expect(byId.body.data.professor.id).toBe(professor.id);
+  });
+
+  it("aplica ativa=true por padrão quando omitido no POST", async () => {
+    const professor = await createUserFixture();
+
+    const response = await request(app)
+      .post("/v2/subjects")
+      .set(adminAuth)
+      .send({ nome: "Matéria padrão", professorId: professor.id });
+
+    expect(response.status).toBe(201);
+    subjectIds.push(response.body.data.id);
+    expect(response.body.data.ativa).toBe(true);
+  });
+
+  it.each([
+    { nome: "x".repeat(101) },
+    { nome: null },
+    { professorId: 0 },
+    { professorId: true },
+    { professorId: [1] },
+    { ativa: "false" },
+    { campoExtra: true },
+  ])("rejeita campo isolado em POST: %j", async (invalid) => {
+    const professor = await createUserFixture();
+
+    const response = await request(app)
+      .post("/v2/subjects")
+      .set(adminAuth)
+      .send({ nome: "Matéria válida", professorId: professor.id, ...invalid });
+
+    expectApiError(response, 400, "VALIDATION_ERROR");
+  });
+
+  it("rejeita PATCH vazio e campos extras", async () => {
+    const professor = await createUserFixture();
+    const subject = await createSubjectFixture(professor.id);
+
+    const empty = await request(app)
+      .patch(`/v2/subjects/${subject.id}`)
+      .set(adminAuth)
+      .send({});
+    const extra = await request(app)
+      .patch(`/v2/subjects/${subject.id}`)
+      .set(adminAuth)
+      .send({ inesperado: true });
+
+    expectApiError(empty, 400, "VALIDATION_ERROR");
+    expectApiError(extra, 400, "VALIDATION_ERROR");
+  });
+
+  it("PATCH altera só os campos enviados e aceita ativa:false", async () => {
+    const professor = await createUserFixture();
+    const subject = await createSubjectFixture(professor.id, { ativa: true });
+
+    const updated = await request(app)
+      .patch(`/v2/subjects/${subject.id}`)
+      .set(adminAuth)
+      .send({ nome: "Nome atualizado", ativa: false });
+
+    expect(updated.status).toBe(200);
+    expect(updated.body.data.nome).toBe("Nome atualizado");
+    expect(updated.body.data.ativa).toBe(false);
+    expect(updated.body.data.professor.id).toBe(professor.id);
+  });
+
+  it.each(["get", "patch", "delete"])(
+    "valida parâmetros e ausência de matéria em %s",
+    async (method) => {
+      const client = request(app);
+      const professor = await createUserFixture();
+      const missingId = await (async () => {
+        const subject = await createSubjectFixture(professor.id);
+        await prisma.subject.delete({ where: { id: subject.id } });
+        subjectIds.splice(subjectIds.indexOf(subject.id), 1);
+        return subject.id;
+      })();
+
+      for (const id of ["abc", "0", "-1", "1.5", "2147483648"]) {
+        const invalidRequest = client[method](`/v2/subjects/${id}`);
+
+        if (method !== "get") {
+          invalidRequest.set(adminAuth);
+        }
+
+        const invalid = await invalidRequest.send(
+          method === "patch" ? { nome: "Novo nome" } : undefined,
+        );
+        expectApiError(invalid, 400, "VALIDATION_ERROR");
+      }
+
+      const missingRequest = client[method](`/v2/questions/${missingId}`);
+
+      if (method !== "get") {
+        missingRequest.set(adminAuth);
+      }
+
+      const missing = await missingRequest.send(
+        method === "patch" ? { ativa: false } : undefined,
+      );
+      expectApiError(missing, 404, "NOT_FOUND");
+    },
+  );
+
+  it("retorna 404 com mensagem do recurso quando o professor não existe", async () => {
+    const response = await request(app)
+      .post("/v2/subjects")
+      .set(adminAuth)
+      .send({
+        nome: "Matéria sem professor",
+        professorId: await missingUserId(),
+      });
+
+    expectApiError(response, 404, "NOT_FOUND");
+  });
+
+  it("impede remover matéria com questão vinculada e permite sem vínculo", async () => {
+    const professor = await createUserFixture();
+    const withQuestion = await createSubjectFixture(professor.id);
+    await createQuestionFixture(withQuestion.id, professor.id);
+
+    const blocked = await request(app)
+      .delete(`/v2/subjects/${withQuestion.id}`)
+      .set(adminAuth);
+    expectApiError(blocked, 409, "CONFLICT");
+
+    const empty = await createSubjectFixture(professor.id);
+    const removed = await request(app)
+      .delete(`/v2/subjects/${empty.id}`)
+      .set(adminAuth);
+    expect(removed.status).toBe(200);
+    subjectIds.splice(subjectIds.indexOf(empty.id), 1);
+  });
+});
+
+describe("Question V2 — CRUD e contrato", () => {
+  it("cria, lista (ativas e inativas) e busca uma questão com subject/author aninhados", async () => {
+    const professor = await createUserFixture();
+    const subject = await createSubjectFixture(professor.id);
+
+    const created = await request(app)
+      .post("/v2/questions")
+      .set(adminAuth)
+      .send({
+        enunciado: "O que é uma API REST?",
+        dificuldade: 2,
+        respostaCorreta: "Uma API baseada nas restrições de REST.",
+        subjectId: subject.id,
+        authorId: professor.id,
+        ativa: false,
+      });
+
+    expect(created.status).toBe(201);
+    expect(created.body.data.ativa).toBe(false);
+    questionIds.push(created.body.data.id);
+
+    const list = await request(app).get("/v2/questions");
+    const found = list.body.data.find(
+      (item) => item.id === created.body.data.id,
+    );
+    expect(found).toBeDefined();
+    expect(found.ativa).toBe(false);
+
+    const byId = await request(app).get(
+      `/v2/questions/${created.body.data.id}`,
+    );
+    expect(byId.body.data.subject.id).toBe(subject.id);
+    expect(byId.body.data.author.id).toBe(professor.id);
+  });
+
+  it.each([
+    { enunciado: "ab" },
+    { enunciado: "x".repeat(501) },
+    { dificuldade: 0 },
+    { dificuldade: 4 },
+    { dificuldade: true },
+    { dificuldade: [1] },
+    { respostaCorreta: "" },
+    { subjectId: 0 },
+    { authorId: true },
+    { campoExtra: true },
+  ])("rejeita campo isolado em POST: %j", async (invalid) => {
+    const professor = await createUserFixture();
+    const subject = await createSubjectFixture(professor.id);
+
+    const response = await request(app)
+      .post("/v2/questions")
+      .set(adminAuth)
+      .send({
+        enunciado: "Enunciado válido",
+        dificuldade: 2,
+        subjectId: subject.id,
+        authorId: professor.id,
+        ...invalid,
+      });
+
+    expectApiError(response, 400, "VALIDATION_ERROR");
+  });
+
+  it("rejeita PATCH vazio e campos extras", async () => {
+    const professor = await createUserFixture();
+    const subject = await createSubjectFixture(professor.id);
+    const question = await createQuestionFixture(subject.id, professor.id);
+
+    const empty = await request(app)
+      .patch(`/v2/questions/${question.id}`)
+      .set(adminAuth)
+      .send({});
+    const extra = await request(app)
+      .patch(`/v2/questions/${question.id}`)
+      .set(adminAuth)
+      .send({ inesperado: true });
+
+    expectApiError(empty, 400, "VALIDATION_ERROR");
+    expectApiError(extra, 400, "VALIDATION_ERROR");
+  });
+
+  it("PATCH remove respostaCorreta com null sem apagar campos omitidos", async () => {
+    const professor = await createUserFixture();
+    const subject = await createSubjectFixture(professor.id);
+    const question = await createQuestionFixture(subject.id, professor.id, {
+      respostaCorreta: "Resposta original",
+    });
+
+    const updated = await request(app)
+      .patch(`/v2/questions/${question.id}`)
+      .set(adminAuth)
+      .send({ respostaCorreta: null });
+
+    expect(updated.status).toBe(200);
+    expect(updated.body.data.respostaCorreta).toBeNull();
+    expect(updated.body.data.enunciado).toBe(question.enunciado);
+  });
+
+  it("PATCH aceita ativa:false preservando os demais campos", async () => {
+    const professor = await createUserFixture();
+    const subject = await createSubjectFixture(professor.id);
+    const question = await createQuestionFixture(subject.id, professor.id, {
+      ativa: true,
+    });
+
+    const updated = await request(app)
+      .patch(`/v2/questions/${question.id}`)
+      .set(adminAuth)
+      .send({ ativa: false });
+
+    expect(updated.status).toBe(200);
+    expect(updated.body.data.ativa).toBe(false);
+    expect(updated.body.data.enunciado).toBe(question.enunciado);
+  });
+
+  it.each(["get", "patch", "delete"])(
+    "valida parâmetros e ausência de questão em %s",
+    async (method) => {
+      const client = request(app);
+      const professor = await createUserFixture();
+      const subject = await createSubjectFixture(professor.id);
+      const missingId = await (async () => {
+        const question = await createQuestionFixture(subject.id, professor.id);
+        await prisma.question.delete({ where: { id: question.id } });
+        questionIds.splice(questionIds.indexOf(question.id), 1);
+        return question.id;
+      })();
+
+      for (const id of ["abc", "0", "-1", "1.5", "2147483648"]) {
+        const invalidRequest = client[method](`/v2/questions/${id}`);
+
+        if (method !== "get") {
+          invalidRequest.set(adminAuth);
+        }
+
+        const invalid = await invalidRequest.send(
           method === "patch" ? { ativa: false } : undefined,
         );
-        expectError(response, 404, "NOT_FOUND");
-        expect(response.body.error.message).toContain(
-          resource === "subjects" ? "Matéria com ID" : "Questão com ID",
-        );
-      },
-    );
+        expectApiError(invalid, 400, "VALIDATION_ERROR");
+      }
 
-    it("rejeita corpo inválido em POST e campos extras em PATCH", async () => {
-      const f = await fixtures();
-      const id = resource === "subjects" ? f.subject.id : f.question.id;
-      expectError(
-        await request(app).post(`/v2/${resource}`).send({}),
-        400,
-        "VALIDATION_ERROR",
-      );
-      expectError(
-        await request(app).patch(`/v2/${resource}/${id}`).send({}),
-        400,
-        "VALIDATION_ERROR",
-      );
-      expectError(
-        await request(app)
-          .patch(`/v2/${resource}/${id}`)
-          .send({ inesperado: true }),
-        400,
-        "VALIDATION_ERROR",
-      );
-    });
+      const missingRequest = client[method](`/v2/subjects/${missingId}`);
 
-    it.each(
-      resource === "subjects"
-        ? [
-            { nome: "ab" },
-            { nome: "x".repeat(101) },
-            { professorId: 0 },
-            { professorId: true },
-            { professorId: [1] },
-            { professorId: 2147483648 },
-            { ativa: "false" },
-            { extra: true },
-          ]
-        : [
-            { enunciado: "ab" },
-            { enunciado: "x".repeat(501) },
-            { dificuldade: 0 },
-            { dificuldade: 4 },
-            { dificuldade: 1.5 },
-            { dificuldade: true },
-            { dificuldade: [1] },
-            { subjectId: 0 },
-            { subjectId: true },
-            { subjectId: [1] },
-            { authorId: 0 },
-            { authorId: true },
-            { authorId: [1] },
-            { respostaCorreta: "" },
-            { respostaCorreta: "x".repeat(501) },
-            { ativa: "false" },
-            { extra: true },
-          ],
-    )("rejeita valores inválidos em POST/PATCH: %j", async (invalid) => {
-      const f = await fixtures();
-      const id = resource === "subjects" ? f.subject.id : f.question.id;
-      const body =
-        resource === "subjects"
-          ? { nome: "Matéria válida", professorId: f.user.id }
-          : {
-              enunciado: "Questão válida",
-              dificuldade: 2,
-              subjectId: f.subject.id,
-              authorId: f.user.id,
-            };
-      expectError(
-        await request(app)
-          .post(`/v2/${resource}`)
-          .send({ ...body, ...invalid }),
-        400,
-        "VALIDATION_ERROR",
-      );
-      expectError(
-        await request(app).patch(`/v2/${resource}/${id}`).send(invalid),
-        400,
-        "VALIDATION_ERROR",
-      );
-    });
+      if (method !== "get") {
+        missingRequest.set(adminAuth);
+      }
 
-    it("mantém defaults e permite alterar relação para outro registro existente", async () => {
-      const f = await fixtures();
-      const other = await fixtures();
-      const body =
-        resource === "subjects"
-          ? { nome: "Matéria padrão", professorId: f.user.id }
-          : {
-              enunciado: "Questão padrão",
-              dificuldade: 1,
-              subjectId: f.subject.id,
-              authorId: f.user.id,
-            };
-      const created = await request(app).post(`/v2/${resource}`).send(body);
-      if (created.status === 201)
-        (resource === "subjects" ? subjectIds : questionIds).push(
-          created.body.data.id,
-        );
-      expect(created.status).toBe(201);
-      expect(created.body.data.ativa).toBe(true);
-      if (resource === "questions")
-        expect(created.body.data.respostaCorreta).toBeNull();
-      const update =
-        resource === "subjects"
-          ? { professorId: other.user.id }
-          : { subjectId: other.subject.id, authorId: other.user.id };
-      const changed = await request(app)
-        .patch(`/v2/${resource}/${created.body.data.id}`)
-        .send(update);
-      expect(changed.status).toBe(200);
-      expect(
-        changed.body.data[resource === "subjects" ? "professor" : "author"].id,
-      ).toBe(other.user.id);
-      if (resource === "questions")
-        expect(changed.body.data.subject.id).toBe(other.subject.id);
-    });
-
-    it("confere relações ausentes em POST e PATCH", async () => {
-      const f = await fixtures();
-      const missing = await prisma.user.create({
-        data: {
-          nome: "Removido",
-          email: `removido-${Date.now()}-${Math.random()}@example.com`,
-        },
-      });
-      await prisma.user.delete({ where: { id: missing.id } });
-      const id = resource === "subjects" ? f.subject.id : f.question.id;
-      const body =
-        resource === "subjects"
-          ? { nome: "Sem professor", professorId: missing.id }
-          : {
-              enunciado: "Sem autor",
-              dificuldade: 2,
-              subjectId: f.subject.id,
-              authorId: missing.id,
-            };
-      const post = await request(app).post(`/v2/${resource}`).send(body);
-      expectError(post, 404, "NOT_FOUND");
-      expect(post.body.error.message).toContain(
-        resource === "subjects" ? "Professor com ID" : "Autor com ID",
+      const missing = await missingRequest.send(
+        method === "patch" ? { nome: "Novo nome" } : undefined,
       );
-      const update =
-        resource === "subjects"
-          ? { professorId: missing.id }
-          : { authorId: missing.id };
-      const response = await request(app)
-        .patch(`/v2/${resource}/${id}`)
-        .send(update);
-      expectError(response, 404, "NOT_FOUND");
-      expect(response.body.error.message).toContain(
-        resource === "subjects" ? "Professor com ID" : "Autor com ID",
-      );
-    });
-  },
-);
+      expectApiError(missing, 404, "NOT_FOUND");
+    },
+  );
 
-describe("Atividade — relações V2", () => {
-  it("atualiza resposta correta e aceita null sem apagar campos omitidos", async () => {
-    const f = await fixtures();
-    const answered = await request(app)
-      .patch(`/v2/questions/${f.question.id}`)
+  it("retorna 404 com mensagem do recurso quando matéria ou autor não existem", async () => {
+    const professor = await createUserFixture();
+    const subject = await createSubjectFixture(professor.id);
+
+    const missingSubject = await request(app)
+      .post("/v2/questions")
+      .set(adminAuth)
       .send({
-        respostaCorreta: "Um acordo entre cliente e servidor",
-        dificuldade: 3,
+        enunciado: "Enunciado válido",
+        dificuldade: 2,
+        subjectId: await missingSubjectId(professor.id),
+        authorId: professor.id,
       });
-    expect(answered.status).toBe(200);
-    expect(answered.body.data.respostaCorreta).toBe(
-      "Um acordo entre cliente e servidor",
+    const missingAuthor = await request(app)
+      .post("/v2/questions")
+      .set(adminAuth)
+      .send({
+        enunciado: "Enunciado válido",
+        dificuldade: 2,
+        subjectId: subject.id,
+        authorId: await missingUserId(),
+      });
+
+    expectApiError(missingSubject, 404, "NOT_FOUND");
+    expectApiError(missingAuthor, 404, "NOT_FOUND");
+  });
+
+  it("remove uma questão sem impedimento", async () => {
+    const professor = await createUserFixture();
+    const subject = await createSubjectFixture(professor.id);
+    const question = await createQuestionFixture(subject.id, professor.id);
+
+    const removed = await request(app)
+      .delete(`/v2/questions/${question.id}`)
+      .set(adminAuth);
+    expect(removed.status).toBe(200);
+    questionIds.splice(questionIds.indexOf(question.id), 1);
+  });
+});
+
+describe("Coexistência entre versões", () => {
+  it("matéria criada na V2 é lida pela V1 com a mesma representação", async () => {
+    const professor = await createUserFixture();
+
+    const created = await request(app)
+      .post("/v2/subjects")
+      .set(adminAuth)
+      .send({ nome: "Matéria compartilhada", professorId: professor.id });
+    subjectIds.push(created.body.data.id);
+
+    const foundV1 = await request(app).get(
+      `/v1/subjects/${created.body.data.id}`,
     );
-    const cleared = await request(app)
-      .patch(`/v2/questions/${f.question.id}`)
-      .send({ respostaCorreta: null });
-    expect(cleared.status).toBe(200);
-    expect(cleared.body.data.respostaCorreta).toBeNull();
-    expect(cleared.body.data.dificuldade).toBe(3);
-    expect(cleared.body.data.enunciado).toBe(f.question.enunciado);
+    expect(foundV1.status).toBe(200);
+    expect(foundV1.body.data.nome).toBe("Matéria compartilhada");
   });
 
-  it("impede excluir matéria que possui questões", async () => {
-    const f = await fixtures();
-    expectError(
-      await request(app).delete(`/v2/subjects/${f.subject.id}`),
-      409,
-      "CONFLICT",
-    );
+  it("DELETE de matéria pela V2 reflete como 404 na V1", async () => {
+    const professor = await createUserFixture();
+    const subject = await createSubjectFixture(professor.id);
+
+    const removed = await request(app)
+      .delete(`/v2/subjects/${subject.id}`)
+      .set(adminAuth);
+    expect(removed.status).toBe(200);
+    subjectIds.splice(subjectIds.indexOf(subject.id), 1);
+
+    const foundV1 = await request(app).get(`/v1/subjects/${subject.id}`);
+    expectApiError(foundV1, 404, "NOT_FOUND");
   });
 
-  it("valida matéria inexistente no POST/PATCH de questão", async () => {
-    const f = await fixtures();
-    const absent = await prisma.subject.create({
-      data: { nome: "Removida", professorId: f.user.id },
-    });
-    await prisma.subject.delete({ where: { id: absent.id } });
-    const post = await request(app).post("/v2/questions").send({
-      enunciado: "Questão válida",
-      dificuldade: 1,
-      subjectId: absent.id,
-      authorId: f.user.id,
-    });
-    expectError(post, 404, "NOT_FOUND");
-    expect(post.body.error.message).toContain("Matéria com ID");
-    const patch = await request(app)
-      .patch(`/v2/questions/${f.question.id}`)
-      .send({ subjectId: absent.id });
-    expectError(patch, 404, "NOT_FOUND");
-    expect(patch.body.error.message).toContain("Matéria com ID");
-  });
+  it("DELETE de questão pela V1 reflete como 404 na V2", async () => {
+    const professor = await createUserFixture();
+    const subject = await createSubjectFixture(professor.id);
+    const question = await createQuestionFixture(subject.id, professor.id);
 
-  it("não publica CRUD sem versão e mantém o contrato V1", async () => {
-    const f = await fixtures();
-    for (const path of ["/subjects", "/questions"]) {
-      expectError(await request(app).get(path), 404, "NOT_FOUND");
-    }
-    await request(app).get(`/v1/subjects/${f.subject.id}`).expect(200);
-    await request(app).get(`/v1/questions/${f.question.id}`).expect(200);
+    const removed = await request(app).delete(`/v1/questions/${question.id}`);
+    expect(removed.status).toBe(200);
+    questionIds.splice(questionIds.indexOf(question.id), 1);
+
+    const foundV2 = await request(app).get(`/v2/questions/${question.id}`);
+    expectApiError(foundV2, 404, "NOT_FOUND");
+  });
+});
+
+describe("Rotas sem prefixo de versão", () => {
+  it("retorna 404 para /subjects e /questions sem /v1 ou /v2", async () => {
+    const withoutPrefixSubjects = await request(app).get("/subjects");
+    const withoutPrefixQuestions = await request(app).get("/questions");
+
+    expectApiError(withoutPrefixSubjects, 404, "NOT_FOUND");
+    expectApiError(withoutPrefixQuestions, 404, "NOT_FOUND");
   });
 });

@@ -9,7 +9,11 @@ const publicUserSelect = {
   foto: true,
 };
 
-const publicSubjectSelect = { id: true, nome: true, ativa: true };
+const publicSubjectSelect = {
+  id: true,
+  nome: true,
+  ativa: true,
+};
 
 const publicQuestionSelect = {
   id: true,
@@ -23,56 +27,39 @@ const publicQuestionSelect = {
   author: { select: publicUserSelect },
 };
 
-/**
- * Confere as relações informadas na criação ou atualização de uma questão.
- * @param {{subjectId?: number, authorId?: number}} data - Relações já validadas.
- * @returns {Promise<void>} Conclui quando as relações existem.
- * @throws {NotFoundError} Quando matéria ou autor não existem.
- */
-async function assertRelations(data) {
-  if (data.subjectId !== undefined) {
+// Verifica se as matérias e os autores existem.
+async function relatedRecordsExist({ subjectId, authorId }) {
+  if (subjectId !== undefined) {
     const subject = await prisma.subject.findUnique({
-      where: { id: data.subjectId },
+      where: { id: subjectId },
       select: { id: true },
     });
 
     if (!subject) {
-      throw new NotFoundError(
-        `Matéria com ID ${data.subjectId} não encontrada`,
-      );
+      throw new NotFoundError(`Matéria com ID ${subjectId} não encontrada`);
     }
   }
 
-  if (data.authorId !== undefined) {
+  if (authorId !== undefined) {
     const author = await prisma.user.findUnique({
-      where: { id: data.authorId },
+      where: { id: authorId },
       select: { id: true },
     });
 
     if (!author) {
-      throw new NotFoundError(`Autor com ID ${data.authorId} não encontrado`);
+      throw new NotFoundError(`Autor com ID ${authorId} não encontrado`);
     }
   }
 }
 
-/**
- * Busca questões públicas ordenadas da mais recente para a mais antiga.
- * @returns {Promise<object[]>} Questões públicas.
- */
-export function getAllQuestions() {
+export const getAllQuestions = async () => {
   return prisma.question.findMany({
     select: publicQuestionSelect,
     orderBy: { createdAt: "desc" },
   });
-}
+};
 
-/**
- * Busca uma questão existente.
- * @param {number} questionId - ID da questão.
- * @returns {Promise<object>} Questão encontrada.
- * @throws {NotFoundError} Quando a questão não existe.
- */
-export async function getQuestionById(questionId) {
+export const getQuestionById = async (questionId) => {
   const question = await prisma.question.findUnique({
     where: { id: questionId },
     select: publicQuestionSelect,
@@ -83,48 +70,78 @@ export async function getQuestionById(questionId) {
   }
 
   return question;
-}
+};
 
-/**
- * Cria uma questão para uma matéria e um autor existentes.
- * @param {{enunciado: string, dificuldade: number, respostaCorreta?: string|null, subjectId: number, authorId: number, ativa?: boolean}} data - Dados parseados pelo Zod.
- * @returns {Promise<object>} Questão criada.
- */
-export async function createQuestion(data) {
-  await assertRelations(data);
+export const createQuestion = async (questionData) => {
+  await relatedRecordsExist(questionData);
 
   return prisma.question.create({
-    data: { ...data, ativa: data.ativa ?? true },
+    data: {
+      enunciado: questionData.enunciado,
+      dificuldade: questionData.dificuldade,
+      respostaCorreta: questionData.respostaCorreta ?? null,
+      subjectId: questionData.subjectId,
+      authorId: questionData.authorId,
+      ativa: questionData.ativa ?? true,
+    },
     select: publicQuestionSelect,
   });
-}
+};
 
-/**
- * Atualiza uma questão e confere relações eventualmente enviadas.
- * @param {number} questionId - ID da questão.
- * @param {object} data - Dados parciais validados.
- * @returns {Promise<object>} Questão atualizada.
- * @throws {NotFoundError} Quando questão, matéria ou autor não existem.
- */
-export async function updateQuestion(questionId, data) {
-  await getQuestionById(questionId);
-  await assertRelations(data);
+export const updateQuestion = async (questionId, questionData) => {
+  const questionExists = await prisma.question.findUnique({
+    where: { id: questionId },
+    select: { id: true },
+  });
+
+  if (!questionExists) {
+    throw new NotFoundError(`Questão com ID ${questionId} não encontrada`);
+  }
+
+  await relatedRecordsExist(questionData);
+
+  const data = {};
+
+  if (Object.hasOwn(questionData, "enunciado")) {
+    data.enunciado = questionData.enunciado;
+  }
+
+  if (Object.hasOwn(questionData, "dificuldade")) {
+    data.dificuldade = questionData.dificuldade;
+  }
+
+  if (Object.hasOwn(questionData, "respostaCorreta")) {
+    data.respostaCorreta = questionData.respostaCorreta;
+  }
+
+  if (Object.hasOwn(questionData, "subjectId")) {
+    data.subjectId = questionData.subjectId;
+  }
+
+  if (Object.hasOwn(questionData, "authorId")) {
+    data.authorId = questionData.authorId;
+  }
+
+  if (Object.hasOwn(questionData, "ativa")) {
+    data.ativa = questionData.ativa;
+  }
 
   return prisma.question.update({
     where: { id: questionId },
     data,
     select: publicQuestionSelect,
   });
-}
+};
 
-/**
- * Remove uma questão existente.
- * @param {number} questionId - ID da questão.
- * @returns {Promise<object>} Questão removida.
- * @throws {NotFoundError} Quando a questão não existe.
- */
-export async function deleteQuestion(questionId) {
-  await getQuestionById(questionId);
+export const deleteQuestion = async (questionId) => {
+  const questionExists = await prisma.question.findUnique({
+    where: { id: questionId },
+    select: { id: true },
+  });
+
+  if (!questionExists) {
+    throw new NotFoundError(`Questão com ID ${questionId} não encontrada`);
+  }
 
   try {
     return await prisma.question.delete({
@@ -132,10 +149,10 @@ export async function deleteQuestion(questionId) {
       select: publicQuestionSelect,
     });
   } catch (error) {
-    if (error?.code === "P2025") {
+    if (error.code === "P2025") {
       throw new NotFoundError(`Questão com ID ${questionId} não encontrada`);
     }
 
     throw error;
   }
-}
+};

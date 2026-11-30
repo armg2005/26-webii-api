@@ -1,11 +1,6 @@
 import { z } from "zod";
 import { positiveIdSchema } from "../../../schemas/idSchema.js";
 
-/** Schema reutilizável para IDs de parâmetros de matérias. */
-export const idParamSchema = z.object({
-  id: positiveIdSchema,
-});
-
 /** Schema para POST /subjects. */
 export const createSubjectSchema = z
   .object({
@@ -35,3 +30,8 @@ export const updateSubjectSchema = z
   .refine((data) => Object.keys(data).length > 0, {
     message: "Envie pelo menos um campo para atualização",
   });
+
+/** Schema para parâmetros :id de matérias. */
+export const idParamSchema = z.object({
+  id: positiveIdSchema,
+});

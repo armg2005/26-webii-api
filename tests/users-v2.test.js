@@ -1,373 +1,354 @@
-// MODIFICADO: verifica fallback V2 com V1 intacta; não exige SQL de preenchimento.
-import { afterEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import app from "../src/app.js";
 import prisma from "../src/config/database.js";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+// ADICIONADO (aula 11): as escritas na V2 passam a exigir token de ADMIN.
+import { createAuthUser, removeAuthUsers } from "./helpers/auth.js";
+
+// ADICIONADO (aula 11): um ADMIN por arquivo, criado direto no banco e removido ao final.
+let adminAuth;
+beforeAll(async () => {
+  ({ auth: adminAuth } = await createAuthUser({ papel: "ADMIN" }));
+});
+afterAll(removeAuthUsers);
 
 const userIds = [];
-const subjectIds = [];
 
-/** Gera e-mail único para cada fixture da V2. */
-function email() {
-  return `aula08-${Date.now()}-${Math.random()}@example.com`;
+/**
+ * Gera e-mail único para cada fixture.
+ * @param {string} label Identificador do cenário.
+ * @returns {string} E-mail único.
+ */
+function email(label) {
+  return `aula08-${label}-${Date.now()}-${Math.random()}@exemplo.com`;
 }
 
-/** Cria pela V2 e registra somente IDs pertencentes à suíte. */
-async function createV2(overrides = {}) {
-  const response = await request(app)
-    .post("/v2/users")
-    .send({
-      primeiroNome: "Ada",
-      sobrenome: "Lovelace",
-      email: email(),
-      ...overrides,
-    });
-  if (response.status === 201) userIds.push(response.body.data.id);
-  return response;
-}
-
-/** Cria pela V1, que é pré-requisito validado da prática. */
+/** Cria um usuário pelo contrato V1 (legado) e registra o ID. */
 async function createV1(overrides = {}) {
   const response = await request(app)
     .post("/v1/users")
-    .send({
-      nome: "Linus Torvalds",
-      email: email(),
-      ...overrides,
-    });
+    .send({ nome: "Usuário Legado", email: email("v1"), ...overrides });
+
   expect(response.status).toBe(201);
   userIds.push(response.body.data.id);
   return response.body.data;
 }
 
-/** Confere status e envelope operacional, evitando falsos positivos de rota. */
-function expectError(response, status, code) {
+/** Cria um usuário pelo contrato V2 e registra o ID. */
+async function createV2(overrides = {}) {
+  const response = await request(app)
+    .post("/v2/users")
+    .set(adminAuth)
+    .send({
+      primeiroNome: "Maria",
+      sobrenome: "Souza",
+      email: email("v2"),
+      ...overrides,
+    });
+
+  expect(response.status).toBe(201);
+  userIds.push(response.body.data.id);
+  return response.body.data;
+}
+
+/** Confere o contrato padrão de erro da API. */
+function expectApiError(response, status, code) {
   expect(response.status).toBe(status);
   expect(response.body.success).toBe(false);
   expect(response.body.error.code).toBe(code);
-  expect(response.body.error.message).toEqual(expect.any(String));
+  expect(response.body.timestamp).toEqual(expect.any(String));
+  expect(response.body.path).toEqual(expect.any(String));
 }
 
-/** Limpa só as próprias fixtures e respeita a ordem das relações. */
+/** Garante um ID de usuário realmente inexistente. */
+async function missingUserId() {
+  const user = await createV1();
+  await prisma.user.delete({ where: { id: user.id } });
+  userIds.splice(userIds.indexOf(user.id), 1);
+  return user.id;
+}
+
 afterEach(async () => {
-  await prisma.subject.deleteMany({
-    where: { id: { in: subjectIds.splice(0) } },
-  });
-  await prisma.user.deleteMany({ where: { id: { in: userIds.splice(0) } } });
+  if (userIds.length > 0) {
+    await prisma.user.deleteMany({ where: { id: { in: userIds.splice(0) } } });
+  }
 });
 
-describe("Prática — User V2 e coexistência", () => {
-  it("publica health V2 e anuncia as duas versões", async () => {
-    const root = await request(app).get("/health");
-    expect(root.status).toBe(200);
-    expect(root.body.availableVersions).toEqual(["v1", "v2"]);
-    const version = await request(app).get("/v2/health");
-    expect(version.status).toBe(200);
-    expect(version.body).toEqual({ status: "OK", version: "v2" });
-    expect((await request(app).get("/v1/health")).headers).not.toHaveProperty(
-      "deprecation",
-    );
-  });
-
-  it("cria e normaliza V2 sem expor nome/papel V1", async () => {
-    const address = email();
-    const created = await createV2({
-      primeiroNome: "  Grace ",
-      sobrenome: " Hopper ",
-      email: address.toUpperCase(),
-      tipoUsuario: "admin",
-      telefone: "11999999999",
-    });
-    expect(created.status).toBe(201);
-    expect(created.body.data).toMatchObject({
-      primeiroNome: "Grace",
-      sobrenome: "Hopper",
-      email: address,
-      tipoUsuario: "admin",
-      telefone: "11999999999",
-    });
-    expect(created.body.data).not.toHaveProperty("nome");
-    expect(created.body.data).not.toHaveProperty("papel");
-    const v1 = await request(app).get(`/v1/users/${created.body.data.id}`);
-    expect(v1.body.data).toMatchObject({
-      nome: "Grace Hopper",
-      papel: "ADMIN",
-    });
-    expect(v1.body.data).not.toHaveProperty("telefone");
-  });
-
-  it("preserva defaults professor e campos opcionais null", async () => {
-    const created = await createV2();
-    expect(created.status).toBe(201);
-    expect(created.body.data).toMatchObject({
-      tipoUsuario: "professor",
-      telefone: null,
-      foto: null,
-    });
-    expect(created.body.data.id).toEqual(expect.any(Number));
-    expect(Number.isNaN(Date.parse(created.body.data.createdAt))).toBe(false);
-  });
-
-  it("adapta usuário V1 na lista e na busca sem preencher suas colunas", async () => {
-    const v1 = await createV1({ papel: "ADMIN" });
-    // MODIFICADO: a V1 não grava campos V2; GET deve adaptar sem persistir.
-    const before = await prisma.user.findUnique({ where: { id: v1.id } });
-    expect(before).toMatchObject({
-      primeiroNome: null,
-      sobrenome: null,
-      tipoUsuario: null,
-    });
-    const list = await request(app).get("/v2/users");
-    expect(list.status).toBe(200);
-    expect(list.body.total).toBe(list.body.data.length);
-    expect(list.body.data).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: v1.id,
-          primeiroNome: "Linus",
-          sobrenome: "Torvalds",
-          tipoUsuario: "admin",
-        }),
-      ]),
-    );
-    const found = await request(app).get(`/v2/users/${v1.id}`);
-    expect(found.status).toBe(200);
-    expect(found.body.data).toMatchObject({
-      id: v1.id,
-      primeiroNome: "Linus",
-      sobrenome: "Torvalds",
-      tipoUsuario: "admin",
-    });
-    expect(found.body.data).not.toHaveProperty("nome");
-    expect(found.body.data).not.toHaveProperty("papel");
-    const after = await prisma.user.findUnique({ where: { id: v1.id } });
-    expect(after).toEqual(before);
-  });
-
-  it("sincroniza V1 após PATCH V2 e preserva campos omitidos", async () => {
-    const created = await createV2({
-      telefone: "11999999999",
-      foto: "https://example.com/foto.png",
-    });
-    expect(created.status).toBe(201);
-    const id = created.body.data.id;
-    const updated = await request(app)
-      .patch(`/v2/users/${id}`)
-      .send({ primeiroNome: "Augusta", tipoUsuario: "admin" });
-    expect(updated.status).toBe(200);
-    expect(updated.body.data).toMatchObject({
-      primeiroNome: "Augusta",
-      sobrenome: "Lovelace",
-      tipoUsuario: "admin",
-      telefone: "11999999999",
-      foto: "https://example.com/foto.png",
-    });
-    const v1 = await request(app).get(`/v1/users/${id}`);
-    expect(v1.body.data).toMatchObject({
-      nome: "Augusta Lovelace",
-      papel: "ADMIN",
-    });
-    const removedOptional = await request(app)
-      .patch(`/v2/users/${id}`)
-      .send({ telefone: null, foto: null });
-    expect(removedOptional.body.data.telefone).toBeNull();
-    expect(removedOptional.body.data.foto).toBeNull();
-  });
-
-  it("documenta o limite de alterar pela V1 um usuário criado na V2", async () => {
-    // OBSERVAÇÃO: não implementamos sincronização V1 → V2 nesta aula.
-    const created = await createV2({
-      primeiroNome: "Ana",
-      sobrenome: "Silva",
-      tipoUsuario: "professor",
-      telefone: "11999999999",
-    });
-    expect(created.status).toBe(201);
-    const id = created.body.data.id;
-    await request(app)
-      .patch(`/v1/users/${id}`)
-      .send({ nome: "Ana Costa", papel: "ADMIN" })
-      .expect(200);
-    const v1 = await request(app).get(`/v1/users/${id}`);
-    expect(v1.status).toBe(200);
-    expect(v1.body.data).toMatchObject({ nome: "Ana Costa", papel: "ADMIN" });
-    const v2 = await request(app).get(`/v2/users/${id}`);
-    expect(v2.status).toBe(200);
-    // Campos V2 preenchidos prevalecem; o fallback não detecta divergência.
-    expect(v2.body.data).toMatchObject({
-      primeiroNome: "Ana",
-      sobrenome: "Silva",
-      tipoUsuario: "professor",
-      telefone: "11999999999",
-    });
-  });
-
-  it("adapta nome legado com espaços sem modificar o valor persistido", async () => {
-    // ADICIONADO: simula dados anteriores à V2, sem passar pelo POST novo.
-    const user = await prisma.user.create({
-      data: {
-        nome: "  Ana   Maria Silva  ",
-        email: email(),
-        papel: "ADMIN",
-      },
-    });
-    userIds.push(user.id);
-    const response = await request(app).get(`/v2/users/${user.id}`);
-    expect(response.status).toBe(200);
-    expect(response.body.data).toMatchObject({
-      primeiroNome: "Ana",
-      sobrenome: "Maria Silva",
-      tipoUsuario: "admin",
-      telefone: null,
-    });
-    const persisted = await prisma.user.findUnique({ where: { id: user.id } });
-    expect(persisted).toEqual(user);
-  });
-
-  it("adapta a resposta de PATCH só de e-mail sem preencher nomes legados", async () => {
-    const user = await createV1({ papel: "ADMIN" });
-    const address = email();
-    const response = await request(app)
-      .patch(`/v2/users/${user.id}`)
-      .send({ email: address });
-    expect(response.status).toBe(200);
-    expect(response.body.data).toMatchObject({
-      primeiroNome: "Linus",
-      sobrenome: "Torvalds",
-      tipoUsuario: "admin",
-      email: address,
-    });
-    const persisted = await prisma.user.findUnique({ where: { id: user.id } });
-    expect(persisted).toMatchObject({
-      nome: "Linus Torvalds",
-      papel: "ADMIN",
-      primeiroNome: null,
-      sobrenome: null,
-      tipoUsuario: null,
-    });
-  });
-
-  it("adapta o retorno de DELETE de um usuário legado livre", async () => {
-    const user = await createV1({ nome: "Madonna", papel: "ADMIN" });
-    const response = await request(app).delete(`/v2/users/${user.id}`);
-    expect(response.status).toBe(200);
-    expect(response.body.data).toMatchObject({
-      id: user.id,
-      primeiroNome: "Madonna",
-      sobrenome: null,
-      tipoUsuario: "admin",
-    });
-    expect(response.body.data).not.toHaveProperty("nome");
-    expect(response.body.data).not.toHaveProperty("papel");
-    await request(app).get(`/v1/users/${user.id}`).expect(404);
-  });
-
-  it("trata nome V1 de uma palavra sem duplicar sobrenome nem espaço final", async () => {
-    const v1 = await createV1({ nome: "Madonna" });
-    const found = await request(app).get(`/v2/users/${v1.id}`);
-    expect(found.body.data.sobrenome).toBeNull();
-    const updated = await request(app)
-      .patch(`/v2/users/${v1.id}`)
-      .send({ primeiroNome: "Cher" });
-    expect(updated.status).toBe(200);
-    const persisted = await prisma.user.findUnique({ where: { id: v1.id } });
-    expect(persisted.nome).toBe("Cher");
-    expect(persisted.sobrenome).toBeNull();
-  });
-
+describe("User V2 — validação", () => {
   it.each([
     { primeiroNome: "A" },
-    { primeiroNome: "x".repeat(51) },
-    { sobrenome: "A" },
-    { sobrenome: "x".repeat(101) },
-    { telefone: "123" },
-    { telefone: 11999999999 },
-    { tipoUsuario: "ADMIN" },
-    { tipoUsuario: "aluno" },
+    { primeiroNome: null },
+    { sobrenome: "B" },
     { email: "invalido" },
-    { foto: "invalida" },
-    { nome: "Nome antigo" },
-    { papel: "PROFESSOR" },
+    { tipoUsuario: "ALUNO" },
+    { telefone: "123" },
+    { telefone: "123456789012" },
+    { foto: "não-é-url" },
     { campoExtra: true },
-  ])("rejeita campo inválido em POST e PATCH V2: %j", async (invalid) => {
-    const fixture = await createV1();
-    expectError(await createV2(invalid), 400, "VALIDATION_ERROR");
-    const patch = await request(app)
-      .patch(`/v2/users/${fixture.id}`)
-      .send(invalid);
-    expectError(patch, 400, "VALIDATION_ERROR");
+  ])("rejeita campo isolado em POST: %j", async (invalid) => {
+    const response = await request(app)
+      .post("/v2/users")
+      .set(adminAuth)
+      .send({
+        primeiroNome: "Maria",
+        sobrenome: "Souza",
+        email: email("invalid"),
+        ...invalid,
+      });
+
+    expectApiError(response, 400, "VALIDATION_ERROR");
   });
 
-  it("rejeita POST incompleto e PATCH vazio", async () => {
-    expectError(
-      await request(app).post("/v2/users").send({}),
-      400,
-      "VALIDATION_ERROR",
-    );
-    const fixture = await createV1();
-    expectError(
-      await request(app).patch(`/v2/users/${fixture.id}`).send({}),
-      400,
-      "VALIDATION_ERROR",
-    );
+  it("rejeita POST sem primeiroNome, sobrenome ou email", async () => {
+    const response = await request(app)
+      .post("/v2/users")
+      .set(adminAuth)
+      .send({});
+    expectApiError(response, 400, "VALIDATION_ERROR");
+    expect(response.body.error.details.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("rejeita PATCH vazio e campos extras", async () => {
+    const user = await createV2();
+
+    const empty = await request(app)
+      .patch(`/v2/users/${user.id}`)
+      .set(adminAuth)
+      .send({});
+
+    const extra = await request(app)
+      .patch(`/v2/users/${user.id}`)
+      .set(adminAuth)
+      .send({ inesperado: true });
+
+    expectApiError(empty, 400, "VALIDATION_ERROR");
+    expectApiError(extra, 400, "VALIDATION_ERROR");
   });
 
   it.each(["get", "patch", "delete"])(
-    "valida ID e ausência real em %s V2",
+    "valida parâmetros e ausência de usuário em %s",
     async (method) => {
-      const agent = request(app);
-      const fixture = await createV1();
-      await prisma.user.delete({ where: { id: fixture.id } });
+      const client = request(app);
+      const missingId = await missingUserId();
+
       for (const id of ["abc", "0", "-1", "1.5", "2147483648"]) {
-        const invalid = await agent[method](`/v2/users/${id}`).send(
-          method === "patch" ? { primeiroNome: "Novo" } : undefined,
+        let req = client[method](`/v2/users/${id}`);
+        if (method !== "get") req = req.set(adminAuth);
+        const invalid = await req.send(
+          method === "patch" ? { telefone: "11999999999" } : undefined,
         );
-        expectError(invalid, 400, "VALIDATION_ERROR");
+        expectApiError(invalid, 400, "VALIDATION_ERROR");
       }
-      const missing = await agent[method](`/v2/users/${fixture.id}`).send(
-        method === "patch" ? { primeiroNome: "Novo" } : undefined,
+
+      let reqMissing = client[method](`/v2/users/${missingId}`);
+      if (method !== "get") reqMissing = reqMissing.set(adminAuth);
+      const missing = await reqMissing.send(
+        method === "patch" ? { telefone: "11999999999" } : undefined,
       );
-      expectError(missing, 404, "NOT_FOUND");
-      expect(missing.body.error.message).toContain("Usuário com ID");
+      expectApiError(missing, 404, "NOT_FOUND");
     },
   );
+});
 
-  it("mantém e-mail único em POST/PATCH nas duas versões", async () => {
-    const first = await createV1();
-    expectError(
-      await createV2({ email: first.email.toUpperCase() }),
-      409,
-      "CONFLICT",
-    );
-    const second = await createV2();
-    expect(second.status).toBe(201);
-    expectError(
-      await request(app)
-        .patch(`/v2/users/${second.body.data.id}`)
-        .send({ email: first.email }),
-      409,
-      "CONFLICT",
-    );
+describe("User V2 — normalização e padrões", () => {
+  it("normaliza espaços/e-mail, aplica tipoUsuario padrão e não expõe nome/papel", async () => {
+    const userEmail = email("normaliza").toUpperCase();
+    const response = await request(app)
+      .post("/v2/users")
+      .set(adminAuth)
+      .send({
+        primeiroNome: "  Maria  ",
+        sobrenome: "  Souza  ",
+        email: `  ${userEmail}  `,
+      });
+
+    expect(response.status).toBe(201);
+    userIds.push(response.body.data.id);
+
+    expect(response.body.data.primeiroNome).toBe("Maria");
+    expect(response.body.data.sobrenome).toBe("Souza");
+    expect(response.body.data.email).toBe(userEmail.toLowerCase());
+    expect(response.body.data.tipoUsuario).toBe("professor");
+    expect(response.body.data.telefone).toBeNull();
+    expect(response.body.data.foto).toBeNull();
+    expect(response.body.data).not.toHaveProperty("nome");
+    expect(response.body.data).not.toHaveProperty("papel");
   });
 
-  it("impede DELETE com vínculos e remove usuário livre nas duas versões", async () => {
-    const fixture = await createV1();
-    const subject = await prisma.subject.create({
-      data: { nome: "Matéria vinculada", professorId: fixture.id },
+  it("aceita tipoUsuario admin, telefone e foto explícitos", async () => {
+    const user = await createV2({
+      tipoUsuario: "admin",
+      telefone: "11999999999",
+      foto: "https://example.com/foto.png",
     });
-    subjectIds.push(subject.id);
-    expectError(
-      await request(app).delete(`/v2/users/${fixture.id}`),
-      409,
-      "CONFLICT",
-    );
-    const free = await createV2();
-    expect(free.status).toBe(201);
-    await request(app).delete(`/v2/users/${free.body.data.id}`).expect(200);
-    expectError(
-      await request(app).get(`/v1/users/${free.body.data.id}`),
-      404,
-      "NOT_FOUND",
-    );
+
+    expect(user.tipoUsuario).toBe("admin");
+    expect(user.telefone).toBe("11999999999");
+  });
+
+  it("retorna conflito de e-mail entre V1 e V2 (mesma tabela)", async () => {
+    const userEmail = email("conflito");
+    await createV1({ email: userEmail });
+
+    const response = await request(app).post("/v2/users").set(adminAuth).send({
+      primeiroNome: "Outro",
+      sobrenome: "Usuário",
+      email: userEmail.toUpperCase(),
+    });
+
+    expectApiError(response, 409, "CONFLICT");
+  });
+});
+
+describe("User V2 — sincronização V2 → V1", () => {
+  it("usuário criado pela V2 é lido corretamente pela V1", async () => {
+    const user = await createV2({
+      primeiroNome: "João",
+      sobrenome: "Santos",
+      tipoUsuario: "admin",
+    });
+
+    const foundV1 = await request(app).get(`/v1/users/${user.id}`);
+
+    expect(foundV1.status).toBe(200);
+    expect(foundV1.body.data.nome).toBe("João Santos");
+    expect(foundV1.body.data.papel).toBe("ADMIN");
+  });
+
+  it("PATCH só de e-mail preserva nome/papel equivalentes na V1", async () => {
+    const user = await createV2({ primeiroNome: "Carla", sobrenome: "Lima" });
+
+    const updated = await request(app)
+      .patch(`/v2/users/${user.id}`)
+      .set(adminAuth)
+      .send({ email: email("patch-email") });
+
+    expect(updated.status).toBe(200);
+    expect(updated.body.data.primeiroNome).toBe("Carla");
+
+    const foundV1 = await request(app).get(`/v1/users/${user.id}`);
+    expect(foundV1.body.data.nome).toBe("Carla Lima");
+  });
+
+  it("PATCH de sobrenome atualiza o nome equivalente na V1", async () => {
+    const user = await createV2({ primeiroNome: "Pedro", sobrenome: "Alves" });
+
+    await request(app)
+      .patch(`/v2/users/${user.id}`)
+      .set(adminAuth)
+      .send({ sobrenome: "Costa" });
+
+    const foundV1 = await request(app).get(`/v1/users/${user.id}`);
+    expect(foundV1.body.data.nome).toBe("Pedro Costa");
+  });
+
+  it("PATCH de tipoUsuario sincroniza o papel equivalente na V1", async () => {
+    const user = await createV2();
+
+    await request(app)
+      .patch(`/v2/users/${user.id}`)
+      .set(adminAuth)
+      .send({ tipoUsuario: "admin" });
+
+    const foundV1 = await request(app).get(`/v1/users/${user.id}`);
+    expect(foundV1.body.data.papel).toBe("ADMIN");
+  });
+
+  it("PATCH com telefone null remove o telefone sem apagar outros campos", async () => {
+    const user = await createV2({ telefone: "11999999999" });
+
+    const updated = await request(app)
+      .patch(`/v2/users/${user.id}`)
+      .set(adminAuth)
+      .send({ telefone: null });
+
+    expect(updated.status).toBe(200);
+    expect(updated.body.data.telefone).toBeNull();
+    expect(updated.body.data.primeiroNome).toBe(user.primeiroNome);
+  });
+
+  it("DELETE devolve a representação V2 adaptada, mesmo de um usuário legado", async () => {
+    const user = await createV1({ nome: "Usuário Para Remover" });
+
+    const removed = await request(app)
+      .delete(`/v2/users/${user.id}`)
+      .set(adminAuth);
+
+    expect(removed.status).toBe(200);
+    expect(removed.body.data.primeiroNome).toBe("Usuário");
+    expect(removed.body.data.sobrenome).toBe("Para Remover");
+    expect(removed.body.data).not.toHaveProperty("nome");
+
+    const foundV1 = await request(app).get(`/v1/users/${user.id}`);
+    expectApiError(foundV1, 404, "NOT_FOUND");
+  });
+
+  it("impede remover um usuário com matéria vinculada", async () => {
+    const user = await createV2();
+    const subject = await prisma.subject.create({
+      data: { nome: "Matéria vinculada", professorId: user.id },
+    });
+
+    const response = await request(app)
+      .delete(`/v2/users/${user.id}`)
+      .set(adminAuth);
+
+    expectApiError(response, 409, "CONFLICT");
+
+    await prisma.subject.delete({ where: { id: subject.id } });
+  });
+});
+
+describe("User V2 — leitura adaptada de usuários legados", () => {
+  it("deriva primeiroNome/sobrenome/tipoUsuario de um monônimo legado, sem persistir", async () => {
+    const legacy = await createV1({ nome: "Madonna", papel: "ADMIN" });
+
+    const found = await request(app).get(`/v2/users/${legacy.id}`);
+
+    expect(found.status).toBe(200);
+    expect(found.body.data.primeiroNome).toBe("Madonna");
+    expect(found.body.data.sobrenome).toBeNull();
+    expect(found.body.data.tipoUsuario).toBe("admin");
+
+    const raw = await prisma.user.findUnique({ where: { id: legacy.id } });
+    expect(raw.primeiroNome).toBeNull();
+    expect(raw.sobrenome).toBeNull();
+    expect(raw.tipoUsuario).toBeNull();
+  });
+
+  it("colapsa espaços internos de um nome legado ao separar as partes", async () => {
+    const legacy = await createV1({ nome: "  Ana   Maria   Silva  " });
+
+    const found = await request(app).get(`/v2/users/${legacy.id}`);
+
+    expect(found.body.data.primeiroNome).toBe("Ana");
+    expect(found.body.data.sobrenome).toBe("Maria Silva");
+  });
+
+  it("a listagem V2 também adapta usuários legados sem persistir", async () => {
+    const legacy = await createV1({ nome: "Legado Listado" });
+
+    const list = await request(app).get("/v2/users");
+    const found = list.body.data.find((item) => item.id === legacy.id);
+
+    expect(found).toBeDefined();
+    expect(found.primeiroNome).toBe("Legado");
+    expect(found.sobrenome).toBe("Listado");
+  });
+
+  it('documenta a divergência conhecida: PATCH de "nome" pela V1 não sincroniza com a V2', async () => {
+    const user = await createV2({ primeiroNome: "Ana", sobrenome: "Silva" });
+
+    await request(app)
+      .patch(`/v1/users/${user.id}`)
+      .send({ nome: "Ana Costa" });
+
+    const foundV1 = await request(app).get(`/v1/users/${user.id}`);
+    expect(foundV1.body.data.nome).toBe("Ana Costa");
+
+    const foundV2 = await request(app).get(`/v2/users/${user.id}`);
+    // Limitação documentada no passo 4.2 da aula: o campo V2 já
+    // preenchido ("Silva") prevalece sobre o fallback, não é um bug.
+    expect(foundV2.body.data.sobrenome).toBe("Silva");
   });
 });

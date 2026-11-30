@@ -15,7 +15,7 @@ export function notFoundHandler(req, _res, next) {
   const error = new NotFoundError(
     `Rota ${req.method} ${req.originalUrl} não encontrada`,
   );
-  error.hint = "Versões disponíveis: /v1";
+  error.hint = "Versões disponíveis: /v1"; // <- Novo
   next(error);
 }
 
